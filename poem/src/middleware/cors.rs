@@ -409,7 +409,7 @@ impl<E: Endpoint> Endpoint for CorsEndpoint<E> {
 
         if vary_header {
             resp.headers_mut()
-                .insert(header::VARY, HeaderValue::from_static("Origin"));
+                .append(header::VARY, HeaderValue::from_static("Origin"));
         }
 
         Ok(resp)
@@ -502,6 +502,20 @@ mod tests {
         resp.assert_status_is_ok();
         resp.assert_header(header::ACCESS_CONTROL_ALLOW_ORIGIN, ALLOW_ORIGIN);
         resp.assert_header(header::VARY, "Origin");
+    }
+
+    #[tokio::test]
+    async fn keep_vary_header() {
+        let ep = make_sync(|_| "hello".with_header(header::VARY, "Accept-Language"));
+        let cli = TestClient::new(ep.with(Cors::new()));
+
+        let resp = cli
+            .get("/")
+            .header(header::ORIGIN, ALLOW_ORIGIN)
+            .send()
+            .await;
+        resp.assert_status_is_ok();
+        resp.assert_header_all(header::VARY, ["Accept-Language", "Origin"]);
     }
 
     #[tokio::test]

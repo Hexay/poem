@@ -92,12 +92,16 @@ fn parse_accept_encoding(
         .filter_map(|hval| hval.to_str().ok())
         .flat_map(|s| s.split(',').map(str::trim))
         .filter_map(|v| {
-            let (e, q) = match v.split_once(";q=") {
-                Some((e, q)) => (e, (q.parse::<f32>().ok()? * 1000.0) as i32),
+            let (e, q) = match v.split_once(';') {
+                Some((e, q)) => {
+                    let q = q.trim_start().strip_prefix("q=")?;
+                    (e.trim_end(), (q.parse::<f32>().ok()? * 1000.0) as i32)
+                }
                 None => (v, 1000),
             };
             let coding: ContentCoding = e.parse().ok()?;
-            Some((coding, q))
+            // a quality of 0 means "not acceptable"
+            (q > 0).then_some((coding, q))
         })
         .filter(|(encoding, _)| {
             if !enabled_algorithms.is_empty() {
@@ -272,6 +276,29 @@ mod tests {
         let mut reader = CompressionAlgo::GZIP.decompress(resp.0.into_body().into_async_read());
         reader.read_to_end(&mut data).await.unwrap();
         assert_eq!(data, DATA_REV.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn test_quality_values() {
+        let ep = index.with(Compression::default());
+        let cli = TestClient::new(ep);
+
+        for (accept, expected) in [
+            ("gzip;q=0", None),
+            ("gzip;q=0.0, br; q=0", None),
+            ("gzip;q=0, br;q=0.1", Some("br")),
+            ("gzip; q=0.5", Some("gzip")),
+        ] {
+            let resp = cli
+                .post("/")
+                .header("Accept-Encoding", accept)
+                .body(DATA)
+                .send()
+                .await;
+            resp.assert_status_is_ok();
+            let encoding = resp.0.headers().get("Content-Encoding");
+            assert_eq!(encoding.map(|value| value.to_str().unwrap()), expected);
+        }
     }
 
     #[tokio::test]

@@ -197,16 +197,17 @@ impl<E: Endpoint> Endpoint for CompressionEndpoint<E> {
         let compress_algo = parse_accept_encoding(req.headers(), &self.algorithms)
             .and_then(|coding| coding.to_compression_algo(&self.algorithms));
 
-        let resp = self.ep.call(req).await?;
+        let resp = self.ep.call(req).await?.into_response();
         match compress_algo {
-            Some(algo) => {
+            // the range counts bytes of the uncompressed body
+            Some(algo) if !resp.headers().contains_key(header::CONTENT_RANGE) => {
                 let mut compress = Compress::new(resp, algo);
                 if let Some(level) = self.level {
                     compress = compress.with_quality(level);
                 }
                 Ok(compress.into_response())
             }
-            None => Ok(resp.into_response()),
+            _ => Ok(resp),
         }
     }
 }
@@ -272,6 +273,23 @@ mod tests {
         let mut reader = CompressionAlgo::GZIP.decompress(resp.0.into_body().into_async_read());
         reader.read_to_end(&mut data).await.unwrap();
         assert_eq!(data, DATA_REV.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn test_partial_content() {
+        #[handler(internal)]
+        async fn partial() -> Response {
+            Response::builder()
+                .status(http::StatusCode::PARTIAL_CONTENT)
+                .header("Content-Range", "bytes 0-35/100")
+                .body(DATA)
+        }
+
+        let cli = TestClient::new(partial.with(Compression::default()));
+        let resp = cli.get("/").header("Accept-Encoding", "gzip").send().await;
+        resp.assert_status(http::StatusCode::PARTIAL_CONTENT);
+        resp.assert_header_is_not_exist("Content-Encoding");
+        resp.assert_text(DATA).await;
     }
 
     #[tokio::test]
